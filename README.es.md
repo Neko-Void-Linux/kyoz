@@ -42,7 +42,7 @@ Ejecuta `kyo --h` (`-h` o `--help` también funcionan) para ver todas las opcion
 
 | Comando | Alias | Argumentos | Descripción |
 | :--- | :---: | :---: | :--- |
-| `install` | `i` | `<paquetes>` | Instalar paquetes |
+| `install` | `i` | `[--local] <paquetes\|archivos>` | Instalar paquetes (o archivos `.xbps` locales) |
 | `update` | `u` | — | Actualizar el sistema |
 | `remove` | `r` | `<paquetes>` | Eliminar paquetes (con `-o`) |
 | `search` | `s` | `<término>` | Buscar paquetes |
@@ -75,6 +75,10 @@ Las operaciones de instalar, eliminar, actualizar y limpiar piden confirmación 
 # Instalar fastfetch
 kyo install fastfetch
 kyo i fastfetch
+
+# Instalar un paquete .xbps local
+kyo install --local ./mi-paquete-1.0_1.x86_64.xbps
+kyo install --local ~/Descargas mi-paquete
 
 # Buscar un paquete
 kyo search neovim

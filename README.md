@@ -42,7 +42,7 @@ Run `kyo --h` (`-h` or `--help` also work) to show every available option, and `
 
 | Command | Alias | Arguments | Description |
 | :--- | :---: | :---: | :--- |
-| `install` | `i` | `<packages>` | Install packages |
+| `install` | `i` | `[--local] <packages\|files>` | Install packages (or local `.xbps` files) |
 | `update` | `u` | — | Update the system |
 | `remove` | `r` | `<packages>` | Remove packages (with `-o`) |
 | `search` | `s` | `<query>` | Search for packages |
@@ -75,6 +75,10 @@ Install, remove, update and clean operations ask for confirmation before running
 # Install fastfetch
 kyo install fastfetch
 kyo i fastfetch
+
+# Install a local .xbps package
+kyo install --local ./my-package-1.0_1.x86_64.xbps
+kyo install --local ~/Downloads my-package
 
 # Search for a package
 kyo search neovim

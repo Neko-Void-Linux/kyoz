@@ -89,9 +89,139 @@ fn runPrivileged(io: std.Io, alloc: std.mem.Allocator, path: []const u8, command
     return runCommand(io, argv.items);
 }
 
+fn containsStr(list: []const []const u8, target: []const u8) bool {
+    for (list) |item| {
+        if (std.mem.eql(u8, item, target)) return true;
+    }
+    return false;
+}
+
+fn extractPackageName(filename: []const u8) []const u8 {
+    const stem = if (std.mem.endsWith(u8, filename, ".xbps"))
+        filename[0 .. filename.len - ".xbps".len]
+    else
+        filename;
+
+    const dot_idx = std.mem.lastIndexOfScalar(u8, stem, '.') orelse return stem;
+    const without_arch = stem[0..dot_idx];
+    const dash_idx = std.mem.lastIndexOfScalar(u8, without_arch, '-') orelse return stem;
+    const ver_rev = without_arch[dash_idx + 1 ..];
+    if (std.mem.indexOfScalar(u8, ver_rev, '_') != null and dash_idx > 0) {
+        return without_arch[0..dash_idx];
+    }
+    return stem;
+}
+
+fn indexLocalDir(io: std.Io, dir: []const u8) !u8 {
+    const script = "set -- \"$1\"/*.xbps; [ -e \"$1\" ] || { echo \"No .xbps files found in $2\" >&2; exit 1; }; exec xbps-rindex -a \"$@\"";
+    const argv = &[_][]const u8{ "sh", "-c", script, "_", dir, dir };
+    return runCommand(io, argv);
+}
+
+fn installLocal(io: std.Io, alloc: std.mem.Allocator, path: []const u8, args: []const []const u8) !u8 {
+    var flags: std.ArrayList([]const u8) = .empty;
+    defer flags.deinit(alloc);
+
+    var pos_args: std.ArrayList([]const u8) = .empty;
+    defer pos_args.deinit(alloc);
+
+    var has_xbps_files = false;
+    for (args) |arg| {
+        if (std.mem.startsWith(u8, arg, "-")) {
+            try flags.append(alloc, arg);
+        } else {
+            if (std.mem.endsWith(u8, arg, ".xbps")) has_xbps_files = true;
+            try pos_args.append(alloc, arg);
+        }
+    }
+
+    if (pos_args.items.len == 0) {
+        try printErr(io, "Usage: kyo install --local <file.xbps... | dir package...>\n", .{});
+        return 1;
+    }
+
+    var repo_dirs: std.ArrayList([]const u8) = .empty;
+    defer repo_dirs.deinit(alloc);
+
+    var packages: std.ArrayList([]const u8) = .empty;
+    defer packages.deinit(alloc);
+
+    if (has_xbps_files) {
+        var rindex_cmd: std.ArrayList([]const u8) = .empty;
+        defer rindex_cmd.deinit(alloc);
+        try rindex_cmd.append(alloc, "xbps-rindex");
+        try rindex_cmd.append(alloc, "-a");
+
+        for (pos_args.items) |arg| {
+            if (std.mem.endsWith(u8, arg, ".xbps")) {
+                try rindex_cmd.append(alloc, arg);
+                const dir = std.fs.path.dirname(arg) orelse ".";
+                if (!containsStr(repo_dirs.items, dir)) {
+                    try repo_dirs.append(alloc, dir);
+                }
+                try packages.append(alloc, extractPackageName(std.fs.path.basename(arg)));
+            } else {
+                try packages.append(alloc, arg);
+            }
+        }
+
+        try printOut(io, "Indexing local package(s)...\n", .{});
+        const rindex_status = try runCommand(io, rindex_cmd.items);
+        if (rindex_status != 0) return rindex_status;
+    } else {
+        const first_is_dir = (try runCommand(io, &.{ "test", "-d", pos_args.items[0] })) == 0;
+        if (first_is_dir and pos_args.items.len == 1) {
+            try printErr(io, "Usage: kyo install --local <file.xbps... | dir package...>\n", .{});
+            return 1;
+        }
+
+        const repo_dir = if (first_is_dir) pos_args.items[0] else ".";
+        const pkg_slice = if (first_is_dir) pos_args.items[1..] else pos_args.items;
+
+        try repo_dirs.append(alloc, repo_dir);
+        try packages.appendSlice(alloc, pkg_slice);
+
+        try printOut(io, "Indexing local repository {s}...\n", .{repo_dir});
+        const rindex_status = try indexLocalDir(io, repo_dir);
+        if (rindex_status != 0) return rindex_status;
+    }
+
+    const pkg_list = try std.mem.join(alloc, " ", packages.items);
+    defer alloc.free(pkg_list);
+    try printOut(io, "Installing local {s}...\n", .{pkg_list});
+
+    var command: std.ArrayList([]const u8) = .empty;
+    defer command.deinit(alloc);
+    try command.append(alloc, "xbps-install");
+    try command.appendSlice(alloc, flags.items);
+    for (repo_dirs.items) |dir| {
+        try command.append(alloc, "-R");
+        try command.append(alloc, dir);
+    }
+    try command.appendSlice(alloc, packages.items);
+
+    return runPrivileged(io, alloc, path, command.items);
+}
+
 pub fn install(io: std.Io, alloc: std.mem.Allocator, path: []const u8, args: []const []const u8) !u8 {
-    if (args.len != 0) {
-        const list = try std.mem.join(alloc, " ", args);
+    var is_local = false;
+    var filtered_args: std.ArrayList([]const u8) = .empty;
+    defer filtered_args.deinit(alloc);
+
+    for (args) |arg| {
+        if (std.mem.eql(u8, arg, "--local")) {
+            is_local = true;
+        } else {
+            try filtered_args.append(alloc, arg);
+        }
+    }
+
+    if (is_local) {
+        return installLocal(io, alloc, path, filtered_args.items);
+    }
+
+    if (filtered_args.items.len != 0) {
+        const list = try std.mem.join(alloc, " ", filtered_args.items);
         defer alloc.free(list);
         try printOut(io, "Installing {s}...\n", .{list});
     } else {
@@ -102,7 +232,7 @@ pub fn install(io: std.Io, alloc: std.mem.Allocator, path: []const u8, args: []c
     defer command.deinit(alloc);
     try command.append(alloc, "xbps-install");
     try command.append(alloc, "-S");
-    try command.appendSlice(alloc, args);
+    try command.appendSlice(alloc, filtered_args.items);
     return runPrivileged(io, alloc, path, command.items);
 }
 
@@ -188,7 +318,7 @@ pub fn usage(io: std.Io) !void {
         \\Usage: kyo {install|update|remove|search|info|list|clean} [arguments...]
         \\
         \\Commands:
-        \\  install, i   <package...>   Install packages
+        \\  install, i   [--local] <package...|file.xbps...>   Install packages (or local .xbps)
         \\  update, u                    Update the system
         \\  remove, r    <package...>   Remove packages (with -o)
         \\  search, s    <term...>      Search for packages
